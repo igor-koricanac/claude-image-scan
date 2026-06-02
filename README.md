@@ -78,15 +78,35 @@ Cleanup complete: removed scanned image and Trivy image.
 
 ## How it works
 
-The plugin is a Claude Code skill defined in `skills/scan/SKILL.md`. When invoked:
+The plugin is a Claude Code skill (`skills/scan/SKILL.md`) that delegates the entire build/scan/cleanup workflow to a single bundled bash script (`scripts/scan.sh`). This means you only see **one** permission prompt per scan, instead of one for each underlying shell command.
 
-1. Detects whether Docker or Podman is installed (prefers Docker if both are available)
+When invoked, the script:
+
+1. Detects whether Docker or Podman is installed (prefers Docker if both are available and the Docker daemon is running)
 2. Builds your container image from the provided Dockerfile
 3. Pulls `aquasec/trivy:latest` and runs it as a container to scan the built image
-4. Analyzes the JSON scan results and presents a structured report
-5. Removes both the built image and the `aquasec/trivy:latest` image
+4. Writes the JSON scan results to a temporary file
+5. Removes both the built image and the `aquasec/trivy:latest` image (via a bash `EXIT` trap, so cleanup runs even if the scan fails)
 
-No data leaves your machine — everything runs locally via your container runtime.
+Claude then reads the JSON results and presents a structured report.
+
+No data leaves your machine — everything runs locally via your container runtime. (Trivy itself downloads its CVE database from `ghcr.io/aquasecurity/trivy-db` on each scan; see [Privacy](#privacy) below.)
+
+## Skip the permission prompt entirely (optional)
+
+To approve the scan script once and never see the prompt again, add this to your `~/.claude/settings.json` (or `.claude/settings.json` per project):
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(bash *scripts/scan.sh *)"
+    ]
+  }
+}
+```
+
+This allows only the bundled scan script. It does **not** grant blanket access to Docker, Podman, or any other shell command.
 
 ## Privacy
 
@@ -94,12 +114,17 @@ This plugin runs entirely on your local machine. It does not collect, transmit, 
 
 - No telemetry
 - No analytics
-- No external API calls (other than your container runtime pulling the `aquasec/trivy:latest` image from its configured registry, which the user controls)
-- No network traffic initiated by the plugin itself
-- Scan results are written to a local temporary directory that is deleted after the scan completes
+- No data sent to the plugin author or any third party
+- Scan results are written to a local temporary file that is deleted after the report is presented
 - Built images and the Trivy container image are removed from your local machine after the scan
 
-Because everything is local, there is no data collection to disclose.
+The plugin itself initiates no network traffic. However, the tools it invokes do reach the internet for the following reasons:
+
+- Your container runtime pulls the `aquasec/trivy:latest` image from its configured registry (Docker Hub by default) when it is not already cached
+- Trivy itself downloads its vulnerability database (~50MB) from `ghcr.io/aquasecurity/trivy-db` on each scan unless the cache is fresh. If the image contains Java artifacts, Trivy also fetches `ghcr.io/aquasecurity/trivy-java-db`
+- The base images referenced in your Dockerfile are pulled by your container runtime during the build
+
+All of these are user-controlled — they go to the registries you have configured, not to the plugin author.
 
 ## License
 
